@@ -16,12 +16,13 @@ function deferred() {
 function fixture(refresh = async () => {}, random = () => 0) {
   let clock = 1000, nextId = 0;
   const timers = new Map(), states = [];
-  const env = { visible: true, online: true, calls: 0, unauthorized: 0 };
+  const env = { visible: true, online: true, calls: 0, unauthorized: 0, realtime: false };
   const sync = createChatSync({
     refresh: isCurrent => { env.calls++; return refresh(isCurrent); },
     onState: state => states.push(state),
     onUnauthorized: () => { env.unauthorized++; },
     isVisible: () => env.visible, isOnline: () => env.online,
+    isRealtimeConnected: () => env.realtime,
     now: () => clock, random,
     setTimer: (callback, delay) => { const id = ++nextId; timers.set(id, { callback, delay }); return id; },
     clearTimer: id => timers.delete(id)
@@ -166,4 +167,37 @@ test('stopping before a scheduled refresh starts does not send a request', async
   const initial = f.sync.start();
   f.sync.stop(); await initial;
   assert.equal(f.env.calls, 0);
+});
+
+test('a connected realtime socket skips idle polling and a drop resumes the usual delay', async () => {
+  const f = fixture();
+  f.env.realtime = true;
+  await f.sync.start();
+  assert.equal(f.env.calls, 1);
+  assert.equal(f.timers.size, 0, 'no idle poll while the socket is up');
+  f.sync.realtimeChanged();
+  assert.equal(f.timers.size, 0);
+
+  f.env.realtime = false;
+  f.sync.realtimeChanged();
+  assert.equal(f.delay(), 30000);
+  assert.equal(f.env.calls, 1, 'disconnect only arms the fallback timer');
+
+  f.env.realtime = true;
+  f.sync.realtimeChanged();
+  assert.equal(f.timers.size, 0, 'reconnect cancels the fallback timer');
+});
+
+test('visibility resume and background pushes still refresh while the realtime socket is up', async () => {
+  const f = fixture();
+  f.env.realtime = true;
+  await f.sync.start();
+  f.env.visible = false; f.sync.availabilityChanged();
+  await f.sync.pushRefresh();
+  assert.equal(f.env.calls, 2);
+  assert.equal(f.timers.size, 0);
+  f.env.visible = true; f.sync.availabilityChanged();
+  await settle();
+  assert.equal(f.env.calls, 3, 'resume must not wait for a timer');
+  assert.equal(f.timers.size, 0);
 });

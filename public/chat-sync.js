@@ -1,8 +1,10 @@
-// Poll only while the page can receive updates. Resume events bypass the poll delay.
+// Poll only while the page can receive updates and the realtime socket is down.
+// Resume events bypass the poll delay.
 export function createChatSync({
   refresh, onState, onUnauthorized,
   isVisible = () => !document.hidden,
   isOnline = () => navigator.onLine !== false,
+  isRealtimeConnected = () => false,
   setTimer = setTimeout, clearTimer = clearTimeout,
   now = Date.now, random = Math.random, baseDelay = 30000
 }) {
@@ -20,7 +22,7 @@ export function createChatSync({
   function cancelTimer() { clearTimer(timer); timer = null; }
   function schedule() {
     cancelTimer();
-    if (active && available()) {
+    if (active && available() && !isRealtimeConnected()) {
       timer = setTimer(() => { void requestRefresh().catch(() => {}); }, delay + random() * 5000);
     }
   }
@@ -70,6 +72,7 @@ export function createChatSync({
   }
   return {
     start() { stop(); active = true; return requestRefresh(); },
-    stop, refresh: requestRefresh, pushRefresh: () => requestRefresh({background:true}), availabilityChanged, snapshot
+    stop, refresh: requestRefresh, pushRefresh: () => requestRefresh({background:true}),
+    availabilityChanged, realtimeChanged: schedule, snapshot
   };
 }
