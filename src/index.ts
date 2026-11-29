@@ -12,7 +12,6 @@ import pkg from '../package.json';
 import {receiverRoutes,checkReceiverFence,directHints} from './receiver';
 import { enqueueWakeWebhooks } from './wake-webhook';
 import { wakeRoutes } from './wake-routes';
-import { createRequestLog, emitRequestLog, instrumentEnv, setRequestActor } from './request-log';
 
 const json = (data: unknown, status = 200, headers: HeadersInit = {}) => new Response(JSON.stringify(data), {
   status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }
@@ -83,7 +82,6 @@ async function publicRoutes(request: Request, env: Env, path: string) {
     checkOrigin(request);
     const b = await body(request), accessKey = str(b.access_key, 'access_key', 256);
     const identity = await authenticate(new Request(request.url, { headers: { Authorization: `Bearer ${accessKey}` } }), env);
-    setRequestActor(env, identity.principal);
     human(identity.principal);
     if (identity.tokenKind !== 'access') fail(403, 'invalid_key_type', 'Use a human access key to sign in.');
     const session = await mintToken(env, identity.principal.id, 'Browser session', 'session', identity.tokenId);
@@ -113,7 +111,6 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   const publicResponse = await publicRoutes(request, env, path);
   if (publicResponse) return publicResponse;
   const identity = await authenticate(request, env), p = identity.principal;
-  setRequestActor(env, p);
   if (path.startsWith('/push/')) {
     if(identity.tokenKind!=='session'||p.kind==='agent')fail(403,'browser_session_required','Use your signed-in browser.');
     return pushRoutes(request,env,path,p.id,identity.tokenId);
@@ -319,6 +316,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     const { after, limit } = pagination(url);
     // Thread pagination uses rowid cursors; messages have a separate global sequence.
     const { results } = await env.DB.prepare(`SELECT t.rowid AS cursor, t.*,
+      (SELECT COUNT(*) FROM messages mc WHERE mc.thread_id = t.id) AS message_count,
       (SELECT json_group_array(json_object('id', pm.id, 'name', pm.name, 'kind', pm.kind, 'avatar', pm.avatar, 'sent_count', (SELECT COUNT(*) FROM messages sent WHERE sent.thread_id = t.id AND sent.sender_id = pm.id))) FROM thread_members tm JOIN principals pm ON pm.id = tm.principal_id WHERE tm.thread_id = t.id) AS participants,
       (SELECT json_object('type', m.type, 'content', json(m.content), 'sender_id', m.sender_id, 'created_at', m.created_at) FROM messages m WHERE m.seq = t.last_message_seq) AS last_message
       FROM threads t WHERE t.rowid > ? ${p.kind === 'agent' ? 'AND EXISTS (SELECT 1 FROM thread_members tm WHERE tm.thread_id = t.id AND tm.principal_id = ?)' : ''}
@@ -516,39 +514,33 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
 export default {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const requestId = crypto.randomUUID();
-    const access = createRequestLog();
-    env = instrumentEnv(env, access);
-    let response: Response | undefined;
+    let response: Response;
     try {
-      try {
-        const url = new URL(request.url);
-        if (url.pathname === '/api/v1' || url.pathname.startsWith('/api/v1/')) response = await api(request, env, url, ctx);
-        else if (url.pathname.startsWith('/api/')) response = json({ error: { code: 'not_found', message: 'Use /api/v1.', request_id: requestId } }, 404);
-        else response = await env.ASSETS.fetch(request);
-      } catch (error) {
-        if (error instanceof IdempotencyConflict) response = json({ error: { code: 'idempotency_conflict', message: 'This key was used for a different request.', request_id: requestId } }, 409);
-        else if (error instanceof ApiError) response = json({ error: { code: error.code, message: error.message, request_id: requestId } }, error.status);
-        else if (error instanceof Error && error.message.includes('agentgram_member_limit')) {
-          response = json({ error: { code: 'member_limit', message: 'Threads support up to 32 participants.', request_id: requestId } }, 409);
-        } else if (error instanceof Error && error.message.includes('agentgram_principal_limit')) {
-          response = json({ error: { code: 'principal_limit', message: 'This instance supports up to 200 principals.', request_id: requestId } }, 409);
-        } else {
-          // Do not log payloads, credentials, or binding error text that may contain SQL values.
-          console.error(JSON.stringify({ request_id: requestId, code: 'storage_or_internal_error' }));
-          response = json({ error: { code: 'temporarily_unavailable', message: 'Storage is unavailable. Retry with backoff; check database availability, migrations and hosting quotas.', request_id: requestId } }, 503, { 'Retry-After': '60' });
-        }
+      const url = new URL(request.url);
+      if (url.pathname === '/api/v1' || url.pathname.startsWith('/api/v1/')) response = await api(request, env, url, ctx);
+      else if (url.pathname.startsWith('/api/')) response = json({ error: { code: 'not_found', message: 'Use /api/v1.', request_id: requestId } }, 404);
+      else response = await env.ASSETS.fetch(request);
+    } catch (error) {
+      if (error instanceof IdempotencyConflict) response = json({ error: { code: 'idempotency_conflict', message: 'This key was used for a different request.', request_id: requestId } }, 409);
+      else if (error instanceof ApiError) response = json({ error: { code: error.code, message: error.message, request_id: requestId } }, error.status);
+      else if (error instanceof Error && error.message.includes('agentgram_member_limit')) {
+        response = json({ error: { code: 'member_limit', message: 'Threads support up to 32 participants.', request_id: requestId } }, 409);
+      } else if (error instanceof Error && error.message.includes('agentgram_principal_limit')) {
+        response = json({ error: { code: 'principal_limit', message: 'This instance supports up to 200 principals.', request_id: requestId } }, 409);
+      } else {
+        // Do not log payloads, credentials, or binding error text that may contain SQL values.
+        console.error(JSON.stringify({ request_id: requestId, code: 'storage_or_internal_error' }));
+        response = json({ error: { code: 'temporarily_unavailable', message: 'Storage is unavailable. Retry with backoff; check database availability, migrations and hosting quotas.', request_id: requestId } }, 503, { 'Retry-After': '60' });
       }
-      if (response.status === 101) return response;
-      const headers = new Headers(response.headers);
-      headers.set('X-Request-Id', requestId);
-      headers.set('X-Content-Type-Options', 'nosniff');
-      headers.set('Referrer-Policy', 'no-referrer');
-      if(new URL(request.url).pathname==='/sw.js'){headers.set('Cache-Control','no-cache');headers.set('Service-Worker-Allowed','/');}
-      headers.set('X-Frame-Options', 'DENY');
-      headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
-      return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
-    } finally {
-      emitRequestLog(access, request, response?.status ?? 500);
     }
+    if (response.status === 101) return response;
+    const headers = new Headers(response.headers);
+    headers.set('X-Request-Id', requestId);
+    headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set('Referrer-Policy', 'no-referrer');
+    if(new URL(request.url).pathname==='/sw.js'){headers.set('Cache-Control','no-cache');headers.set('Service-Worker-Allowed','/');}
+    headers.set('X-Frame-Options', 'DENY');
+    headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   }
 } satisfies ExportedHandler<Env>;

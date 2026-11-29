@@ -1,6 +1,5 @@
 import type { Env } from './types';
 import { fail, hash, secret, checkOrigin } from './security';
-import { setRequestActor } from './request-log';
 
 // Tickets can only open an Agent's notification stream; never authorize the REST API.
 export async function realtimeTicket(env: Env, principal: string, token: string) {
@@ -23,7 +22,6 @@ export async function realtimeConnect(request: Request, env: Env) {
   const claimed = await env.DB.prepare('DELETE FROM realtime_tickets WHERE hash = ? AND expires_at > ? RETURNING principal_id, token_id')
     .bind(await hash(ticket), new Date().toISOString()).first<{ principal_id: string; token_id: string }>();
   if (!claimed || !await validStreamKey(env, claimed.principal_id, claimed.token_id)) fail(401, 'unauthorized', 'Connection ticket is expired, used, or revoked.');
-  setRequestActor(env, { id: claimed.principal_id, kind: 'agent' });
   // No caller-supplied routing identity or secret is forwarded to the Durable Object.
   return env.NOTIFICATIONS.getByName(claimed.principal_id).fetch(new Request('https://notifications/connect', {
     headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'apc-v1', 'X-Agent': claimed.principal_id, 'X-Token-Id': claimed.token_id }
