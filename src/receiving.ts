@@ -39,10 +39,10 @@ export async function receivingStatus(env: Env) {
       id: string; name: string; active: number; last_checked_at: string | null;
       pending_count: number; last_ack_at: string | null; last_sent_at: string | null; oldest_pending_seq: number | null;
     }>();
-  const seqs = [...new Set(results.flatMap(p => p.oldest_pending_seq == null ? [] : [p.oldest_pending_seq]))];
-  const pending = seqs.length ? (await env.DB.prepare(`SELECT seq, id, thread_id, created_at FROM messages WHERE seq IN (${seqs.map(() => '?').join(',')})`)
-    .bind(...seqs)
-    .all<{ seq: number; id: string; thread_id: string; created_at: string }>()).results : [];
+  const pending = (await env.DB.prepare(`SELECT m.seq, m.id, m.thread_id, m.created_at FROM messages m
+    WHERE m.seq IN (SELECT MIN(d.message_seq) FROM deliveries d JOIN principals p ON p.id=d.recipient_id
+      WHERE p.kind='agent' AND d.acked_at IS NULL GROUP BY d.recipient_id)`)
+    .all<{ seq: number; id: string; thread_id: string; created_at: string }>()).results;
   const items = results.map(({ oldest_pending_seq, ...p }) => ({ ...p,
     oldest_pending: pending.find(m => m.seq === oldest_pending_seq) ?? null,
     notification: emptyStatus(!p.active ? 'disabled' : env.NOTIFICATIONS ? 'unknown' : 'unsupported'),
