@@ -32,22 +32,5 @@
         "MailboxHub"
       ]
     }
-  ],
-  // Mirror current production Workers Logs / traces / issues so deploys do not drift.
-  "observability": {
-    "logs": {
-      "enabled": true,
-      "head_sampling_rate": 1,
-      "invocation_logs": true,
-      "persist": true
-    },
-    "traces": {
-      "enabled": true,
-      "head_sampling_rate": 1,
-      "persist": true
-    },
-    "issues": {
-      "enabled": true
-    }
-  }
+  ]
 }
