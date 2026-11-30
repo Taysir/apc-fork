@@ -158,7 +158,7 @@ export function createReceivingPage({ root, api, t, locale, avatar, openConversa
     hint.textContent = t('Not connected does not mean offline. ACK confirms handling, not task correctness. Inbox check times may lag by up to 30 seconds.');
     detail.setAttribute('aria-label', t('Agent details')); renderRows(); renderDetail(); mailbox.render(); wakeConfig.render();
   }
-  const sync = createChatSync({ baseDelay: 15000, random: () => 0,
+  const sync = createChatSync({ baseDelay: 60000, random: () => 0,
     refresh: async current => { const result = await api('/agents/receiving'); if (current()) { data = result; uncertain = false; } },
     onState: value => { syncState = value; if (['retrying', 'offline', 'paused'].includes(value.status) || value.status === 'idle' && data) uncertain = true; render(); }, onUnauthorized
   });

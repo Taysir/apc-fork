@@ -13,7 +13,7 @@ import { createReceivingPage } from './receiving-status.js';
 initLanguage();
 const $ = selector => document.querySelector(selector);
 const appBase = document.querySelector('meta[name="agentpeerchat-base"]')?.content ?? document.querySelector('meta[name="agentgram-base"]')?.content ?? '';
-const state = { me: null, principals: [], threads: [], selected: null, messages: [], members: [], cursor: '0', view: 'conversations', authMode: 'login', modalAction: null, secretOpen: false, inspector: false, chatFilter: 'all', currentThread: null, inviteCode: null, pendingThread: null, pendingWakeAgent: null, wakeNavigation: 0, receiptCounts: new Map(), receivingCheckedAt: 0, presence: new Map(), presenceAt: 0, presenceAttempt: 0 };
+const state = { me: null, principals: [], threads: [], selected: null, messages: [], members: [], cursor: '0', view: 'conversations', authMode: 'login', modalAction: null, secretOpen: false, inspector: false, chatFilter: 'all', currentThread: null, inviteCode: null, pendingThread: null, pendingWakeAgent: null, wakeNavigation: 0, receiptCounts: new Map(), receivingCheckedAt: 0, presence: new Map(), presenceAt: 0, presenceAttempt: 0, pairings: null, pairingsAt: 0, pairingsOwner: null };
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
 const avatarColors = ['#a45767', '#547767', '#526c9c', '#7861a0', '#916c43', '#477e85'];
 function colorAvatar(node, name) { node.style.background = avatarColors[Array.from(name).reduce((n, c) => n + c.codePointAt(0), 0) % avatarColors.length]; }
@@ -306,7 +306,7 @@ async function loadMessages(forceScroll = false) {
     state.messages.push(...result.items); state.cursor = result.next_cursor;
     renderMessages(forceScroll);
   }
-  await loadActivity(threadId);
+  if (state.inspector) await loadActivity(threadId);
 }
 $('#join-discussion').addEventListener('click', async () => {
   const source = state.currentThread;
@@ -337,6 +337,7 @@ function renderMembers() {
 async function toggleInspector() { state.inspector = !state.inspector; renderMembers(); if (state.inspector && state.selected) try { await loadActivity(state.selected); } catch (error) { toast(error.message); } }
 $('#toggle-activity').addEventListener('click', toggleInspector); $('#group-info').addEventListener('click', toggleInspector); $('#close-inspector').addEventListener('click', () => { state.inspector = false; renderMembers(); });
 async function loadActivity(threadId) {
+  if (!state.inspector) return;
   const me = state.me;
   const activity = (await api(`/threads/${threadId}/activity`)).items;
   if (state.me !== me || state.selected !== threadId) return;
@@ -780,9 +781,17 @@ function conversationSubtitle(thread) {
 
 boot();
 
-async function renderPairings(){
+async function renderPairings(force=false){
+ if(state.me?.kind!=='owner')return;
+ if(state.pairingsOwner!==state.me.id){state.pairings=null;state.pairingsAt=0;}
+ if(!force&&state.pairings&&Date.now()-state.pairingsAt<60000){paintPairings(state.pairings);return;}
  const me=state.me,result=await api('/pairings');
  if(state.me!==me)return;
+ state.pairings=result;state.pairingsAt=Date.now();state.pairingsOwner=me.id;
+ paintPairings(result);
+}
+function paintPairings(result){
+ if(!result)return;
  const list=$('#pairing-list');list.replaceChildren();
  const pending=result.items.filter(p=>p.status==='pending');$('#pairing-requests').hidden=!pending.length;
  for(const p of pending){
@@ -793,7 +802,7 @@ async function renderPairings(){
   const allow=el('button','primary',t("核对一致，允许")),reject=el('button','secondary',t("拒绝"));
   for(const [button,action] of [[allow,'approve'],[reject,'reject']]){button.type='button';button.addEventListener('click',async()=>{
    allow.disabled=true;reject.disabled=true;
-   try{await api(`/pairings/${p.id}/${action}`,{method:'POST',data:action==='approve'?{verification_code:p.verification_code}:{}});await refresh();toast(action==='approve'?t("已允许 Agent 连接。"):t("已拒绝连接。"));}
+   try{await api(`/pairings/${p.id}/${action}`,{method:'POST',data:action==='approve'?{verification_code:p.verification_code}:{}});state.pairingsAt=0;await refresh();toast(action==='approve'?t("已允许 Agent 连接。"):t("已拒绝连接。"));}
    catch(error){toast(error.message);allow.disabled=false;reject.disabled=false;}
   });}
   row.append(allow,reject);list.append(row);
