@@ -80,7 +80,9 @@ test('native acceptance stays unverified until the exact Agent replies and ACKs;
   for (const result of retries) assert.equal(result.data.verification.message_id, message.message_id);
   await until(async () => (await call(path() + '/config')).data.wake_webhook.state === 'accepted');
   assert.equal(requests.length, 1); assert.equal(requests[0].url, target.url); assert.equal(requests[0].header, 'Bearer ' + target.token);
-  assert.deepEqual(Object.keys(requests[0].body).sort(), ['event_id', 'principal_id', 'type']);
+  // The receiving test is not a POST /messages fact, so it is always sent as a fallback.
+  assert.deepEqual(Object.keys(requests[0].body).sort(), ['addressed', 'dm_seqs', 'event_id', 'fallback', 'mention_seqs', 'principal_id', 'reply_seqs', 'sender_ids', 'type']);
+  assert.equal(requests[0].body.addressed, true); assert.equal(requests[0].body.fallback, true);
   assert.equal((await call(path() + '/config')).data.verification.state, 'waiting');
   const inbox = (await call('/inbox', { key: agent.key })).data.items;
   assert.equal(inbox.filter(m => m.id === message.message_id).length, 1);
@@ -107,4 +109,36 @@ test('disconnect cancels queued wakes, removes private credentials and supports 
   await db.prepare('UPDATE principals SET active=1 WHERE id=?').bind(agent.id).run();
   assert.equal((await call(path() + '/config', { method: 'PUT', body: target })).data.configured, true);
   assert.equal((await call('/me', { key: agent.key })).data.principal.id, agent.id);
+});
+
+test('wake conditions: owner and the Agent itself may set them, values are validated, and credentials and state are kept', async () => {
+  const filter = (key, wake_on, who = path()) => call(who + '/filter', { key, method: 'PUT', body: wake_on === undefined ? {} : { wake_on } });
+  assert.equal((await call(path() + '/config', { method: 'PUT', body: target })).status, 200);
+  const before = (await call(path() + '/config')).data;
+  assert.equal(before.wake_on, null, 'unset means every batch is sent');
+  for (const value of [[], ['thread'], 'dm', [1], undefined]) {
+    const rejected = await filter(owner, value);
+    assert.equal(rejected.status, 400, JSON.stringify(value)); assert.equal(rejected.data.error.code, 'invalid_wake_on');
+  }
+  const saved = await filter(owner, ['reply', 'dm']);
+  assert.equal(saved.status, 200); assert.deepEqual(saved.data.wake_on, ['dm', 'reply']);
+  assert.equal(saved.data.configured, true); assert.equal(saved.data.source, 'private');
+  assert.deepEqual(saved.data.wake_webhook, before.wake_webhook, 'changing the condition keeps the queued/accepted record');
+  assert.deepEqual(saved.data.verification, before.verification, 'changing the condition keeps verification');
+  assert.deepEqual((await call('/receiver/wake', { key: agent.key })).data.wake_on, ['dm', 'reply']);
+  // An Agent may change only its own condition, never credentials or another Agent.
+  const own = await call('/receiver/wake/filter', { key: agent.key, method: 'PUT', body: { wake_on: ['mention'] } });
+  assert.equal(own.status, 200); assert.deepEqual(own.data.wake_on, ['mention']);
+  assert.equal((await call('/receiver/wake/filter', { key: agent.key, method: 'PUT', body: { wake_on: [] } })).status, 400);
+  assert.equal((await filter(agent.key, ['dm'], '/agents/' + other.id + '/wake')).status, 403);
+  assert.equal((await filter(other.key, ['dm'])).status, 403);
+  assert.equal((await filter(human, ['dm'])).status, 403);
+  assert.equal((await filter(null, ['dm'])).status, 401);
+  assert.equal((await call('/receiver/wake/filter', { key: owner, method: 'PUT', body: { wake_on: null } })).status, 403);
+  assert.equal((await call('/receiver/wake/filter', { key: agent.key, method: 'GET' })).status, 405);
+  assert.equal((await call('/receiver/wake', { key: agent.key, method: 'PUT', body: target })).status, 405);
+  assert.equal((await call('/receiver/wake', { key: other.key })).data.wake_on, null);
+  assert.deepEqual((await call(path() + '/config')).data.wake_on, ['mention']);
+  const cleared = await filter(owner, null);
+  assert.equal(cleared.status, 200); assert.equal(cleared.data.wake_on, null);
 });

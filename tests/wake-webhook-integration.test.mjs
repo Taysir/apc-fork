@@ -50,7 +50,10 @@ test('committed API messages trigger a real Durable Object alarm; accepted wake 
   const sent = await call('/messages', { method: 'POST', body, idem });
   assert.equal(sent.status, 201, 'message response must not wait for webhook response');
   await until(() => release);
-  assert.equal(requests.length, 1); assert.deepEqual(Object.keys(requests[0]).sort(), ['event_id', 'principal_id', 'type']);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(Object.keys(requests[0]).sort(), ['addressed', 'dm_seqs', 'event_id', 'mention_seqs', 'principal_id', 'reply_seqs', 'sender_ids', 'type']);
+  assert.equal(requests[0].addressed, true); assert.deepEqual(requests[0].dm_seqs, [sent.data.message.seq]);
+  assert.ok(!JSON.stringify(requests[0]).includes('37 * 19'), 'hints never include message content');
   const processing = (await call('/agents/receiving')).data.items.find(a => a.id === agent);
   assert.equal(processing.wake_webhook.state, 'sending'); assert.equal(processing.pending_count, 1);
   release();

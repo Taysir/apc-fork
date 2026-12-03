@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 import { SQLiteDatabase } from '../server/sqlite.mjs';
 
 const built = await build({ entryPoints: ['src/wake-webhook.ts'], bundle: true, format: 'esm', platform: 'node', write: false });
-const { WakeWebhook, webhookTarget, webhookAvailability, privateWebhookTarget } = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'));
+const { WakeWebhook, webhookTarget, webhookAvailability, privateWebhookTarget, wakeFilter, wakeHints, validFact } = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'));
 const target = { provider: 'grokbot', url: 'https://hooks.example.test/routine', token: 'private-fixture-key' };
 const config = value => ({ AGENTPEERCHAT_WAKE_WEBHOOKS: JSON.stringify({ recipient: value }) });
 async function fixture(t, responder = async () => new Response(null, { status: 200 })) {
@@ -61,7 +61,9 @@ test('durable coalescing survives restart, sends only a hint, and HTTP 200 never
   const request = f.requests[0];
   assert.equal(request.headers.Authorization, 'Bearer ' + target.token);
   assert.equal(request.redirect, 'manual');
-  assert.deepEqual(request.body, { type: 'agentpeerchat.mailbox_changed', principal_id: 'recipient', event_id: 'wake_recipient_2' });
+  // Fact-less enqueues cannot prove who was addressed, so the hint is a conservative fallback.
+  assert.deepEqual(request.body, { type: 'agentpeerchat.mailbox_changed', principal_id: 'recipient', event_id: 'wake_recipient_2',
+    addressed: true, dm_seqs: [], mention_seqs: [], reply_seqs: [], sender_ids: [], fallback: true });
   assert.equal(await f.pending(), 2);
   assert.equal((await f.wake.status('recipient')).state, 'accepted');
   assert.equal(await f.wake.enqueue('recipient'), false, 'replay does not wake an accepted batch again');
@@ -184,7 +186,7 @@ test('private credentials are durable and write-only; disconnect tombstones oper
   await f.wake.enqueue('recipient'); await f.tick();
   assert.equal(f.requests[0].url, privateTarget.url); assert.equal(f.requests[0].headers.Authorization, 'Bearer ' + privateTarget.token);
   await f.wake.configure('recipient', null);
-  assert.deepEqual(await f.create().configuration('recipient'), { supported: true, configured: false, source: null, wake_webhook: null });
+  assert.deepEqual(await f.create().configuration('recipient'), { supported: true, configured: false, source: null, wake_webhook: null, wake_on: null });
   assert.equal(await f.create().enqueue('recipient', true), false);
   assert.equal(f.storage.alarmAt, null); assert.equal(await f.pending(), 1);
   await f.wake.configure('recipient', privateTarget);
@@ -209,4 +211,130 @@ test('rotation or disconnect during an outbound attempt cannot revive its stale 
       assert.equal(f.requests[1].headers.Authorization, 'Bearer replacement-key');
     }
   }
+});
+
+// Addressing facts (#25). A fact describes one committed message for one recipient.
+const fact = (seq, extra = {}) => ({ seq, sender_id: 'sender', dm: false, mention: false, reply: false, ...extra });
+async function sendWith(f, extra = {}, sender = 'sender') { const seq = await f.send(); await f.wake.enqueue('recipient', false, fact(seq, { sender_id: sender, ...extra })); return seq; }
+
+test('facts are aggregated at hook time into per-condition arrays and addressed, without message content', async t => {
+  const f = await fixture(t);
+  const chat = await sendWith(f), dm = await sendWith(f, { dm: true }, 'peer'), mention = await sendWith(f, { mention: true }), reply = await sendWith(f, { reply: true }, 'peer');
+  await f.tick();
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.requests[0].body, { type: 'agentpeerchat.mailbox_changed', principal_id: 'recipient', event_id: 'wake_recipient_' + reply,
+    addressed: true, dm_seqs: [dm], mention_seqs: [mention], reply_seqs: [reply], sender_ids: ['sender', 'peer'] });
+  assert.ok(chat < dm);
+  assert.deepEqual(f.storage.record.facts, [], 'accepted facts are removed');
+  assert.ok(!JSON.stringify(f.storage.record).includes('private message'));
+});
+
+test('chatter-only batches report addressed=false with every array present and no fallback key', async t => {
+  const f = await fixture(t);
+  const seq = await sendWith(f); await f.tick();
+  assert.deepEqual(f.requests[0].body, { type: 'agentpeerchat.mailbox_changed', principal_id: 'recipient', event_id: 'wake_recipient_' + seq,
+    addressed: false, dm_seqs: [], mention_seqs: [], reply_seqs: [], sender_ids: ['sender'] });
+});
+
+test('a repeated seq is counted once and malformed facts are rejected', async t => {
+  const f = await fixture(t);
+  const seq = await sendWith(f, { mention: true });
+  await f.wake.enqueue('recipient', false, fact(seq, { mention: true }));
+  await f.tick();
+  assert.deepEqual(f.requests[0].body.mention_seqs, [seq]);
+  assert.equal(f.requests[0].body.fallback, undefined);
+  for (const value of [null, [], { ...fact(1), seq: 0 }, { ...fact(1), seq: 1.5 }, { ...fact(1), dm: 'yes' }, { ...fact(1), sender_id: 'bad id' }, { ...fact(1), mention: undefined }])
+    assert.equal(validFact(value), null);
+  assert.deepEqual(validFact({ ...fact(3), content: 'private message' }), fact(3), 'only known keys are kept');
+});
+
+test('more than 64 stored facts overflow to fallback; hint arrays keep the newest 32', async t => {
+  const f = await fixture(t);
+  const seqs = []; for (let i = 0; i < 70; i++) seqs.push(await sendWith(f, { dm: true }, 'sender' + (i % 40)));
+  assert.equal(f.storage.record.facts.length, 64);
+  await f.tick();
+  const body = f.requests[0].body;
+  assert.equal(body.fallback, true); assert.equal(body.addressed, true);
+  assert.deepEqual(body.dm_seqs, seqs.slice(-32));
+  assert.equal(body.sender_ids.length, 32);
+  // The overflow belongs to the accepted range, so the next batch is precise again.
+  const next = await sendWith(f); await f.tick();
+  assert.equal(f.requests[1].body.fallback, undefined); assert.equal(f.requests[1].body.addressed, false);
+  assert.ok(next > seqs.at(-1));
+});
+
+test('fact-less enqueues (replay, retry, verification) and unseen newer mail fall back to addressed=true', async t => {
+  for (const scenario of ['replay', 'retry', 'newer']) {
+    const f = await fixture(t);
+    await sendWith(f);
+    if (scenario === 'replay') await f.wake.enqueue('recipient');
+    if (scenario === 'retry') await f.wake.enqueue('recipient', true);
+    if (scenario === 'newer') await f.send(); // delivered but its /notify fact never arrived
+    await f.tick();
+    assert.equal(f.requests[0].body.fallback, true, scenario); assert.equal(f.requests[0].body.addressed, true, scenario);
+  }
+  const { hints } = wakeHints([], 0, 5, 0); assert.equal(hints.fallback, true);
+});
+
+test('facts arriving during an outbound attempt survive its acceptance and are sent next', async t => {
+  let release;
+  const f = await fixture(t, () => new Promise(resolve => { release = () => resolve(new Response()); }));
+  await sendWith(f); const first = f.tick();
+  while (!release) await new Promise(resolve => setTimeout(resolve, 1));
+  const later = await sendWith(f, { mention: true }); release(); await first;
+  assert.deepEqual(f.storage.record.facts.map(x => x.seq), [later]);
+  release = null; const second = f.tick();
+  while (!release) await new Promise(resolve => setTimeout(resolve, 1));
+  release(); await second;
+  assert.deepEqual(f.requests[1].body.mention_seqs, [later]); assert.equal(f.requests[1].body.fallback, undefined);
+});
+
+test('wake_on validation: null keeps sending everything; empty or unknown conditions are rejected', () => {
+  assert.equal(wakeFilter(null), null);
+  assert.deepEqual(wakeFilter(['reply', 'dm', 'dm']), ['dm', 'reply']);
+  for (const value of [[], ['thread'], ['DM'], 'dm', {}, undefined, [null], 1]) assert.throws(() => wakeFilter(value));
+});
+
+test('wake_on skips batches that match no condition but always sends fallback and matching batches', async t => {
+  const f = await fixture(t);
+  await f.wake.setFilter('recipient', ['dm', 'reply']);
+  assert.deepEqual((await f.wake.configuration('recipient')).wake_on, ['dm', 'reply']);
+  await sendWith(f, { mention: true }); await f.tick();
+  assert.equal(f.requests.length, 0, 'a mention does not match dm/reply');
+  assert.equal((await f.wake.status('recipient')).state, 'filtered');
+  assert.equal(await f.pending(), 1, 'skipped mail stays pending for the scheduled check');
+  assert.equal(f.storage.alarmAt, null); assert.deepEqual(f.storage.record.facts, []);
+  assert.equal(await f.wake.enqueue('recipient'), false, 'the filtered batch is not re-queued');
+  const dm = await sendWith(f, { dm: true }); await f.tick();
+  assert.equal(f.requests.length, 1); assert.deepEqual(f.requests[0].body.dm_seqs, [dm]);
+  await sendWith(f); await f.wake.enqueue('recipient', true); await f.tick();
+  assert.equal(f.requests.length, 2, 'fallback is always sent'); assert.equal(f.requests[1].body.fallback, true);
+  await f.wake.setFilter('recipient', null);
+  await sendWith(f); await f.tick();
+  assert.equal(f.requests.length, 3, 'null sends every batch again'); assert.equal(f.requests[2].body.addressed, false);
+});
+
+test('changing wake_on keeps the queued record and facts; credential changes clear them but keep wake_on', async t => {
+  const f = await fixture(t);
+  await f.wake.configure('recipient', privateTarget);
+  const seq = await sendWith(f, { dm: true });
+  const before = structuredClone(f.storage.record);
+  await f.wake.setFilter('recipient', ['mention']);
+  assert.deepEqual(f.storage.record, before); assert.notEqual(f.storage.alarmAt, null);
+  assert.equal((await f.wake.configuration('recipient')).source, 'private');
+  await f.wake.configure('recipient', { ...privateTarget, token: 'rotated-key' });
+  assert.equal(f.storage.record, null);
+  assert.deepEqual((await f.wake.configuration('recipient')).wake_on, ['mention']);
+  await f.wake.configure('recipient', null);
+  assert.deepEqual((await f.wake.configuration('recipient')).wake_on, ['mention']);
+  assert.ok(seq > 0);
+});
+
+test('a wake condition for an operator-configured Agent does not suppress the operator credentials', async t => {
+  const f = await fixture(t);
+  await f.wake.setFilter('recipient', ['dm']);
+  const status = await f.wake.configuration('recipient');
+  assert.equal(status.configured, true); assert.equal(status.source, 'operator'); assert.deepEqual(status.wake_on, ['dm']);
+  await sendWith(f, { dm: true }); await f.tick();
+  assert.equal(f.requests[0].url, target.url);
 });
