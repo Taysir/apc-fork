@@ -3947,7 +3947,7 @@ async function run() {
       const timestamp = (value) => typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value)) ? value : null;
       const safeWake = wake?.provider === "grokbot" ? {
         provider: "grokbot",
-        state: ["ready", "queued", "sending", "retrying", "accepted", "idle", "failed", "invalid", "unsupported", "disabled", "unknown"].includes(wake.state) ? wake.state : "unknown",
+        state: ["ready", "queued", "sending", "retrying", "accepted", "filtered", "idle", "failed", "invalid", "unsupported", "disabled", "unknown"].includes(wake.state) ? wake.state : "unknown",
         attempts: Number.isSafeInteger(wake.attempts) && wake.attempts >= 0 ? wake.attempts : 0,
         last_attempt_at: timestamp(wake.last_attempt_at),
         last_accepted_at: timestamp(wake.last_accepted_at),

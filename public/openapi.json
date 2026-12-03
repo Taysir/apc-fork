@@ -1247,6 +1247,7 @@
                                       "sending",
                                       "retrying",
                                       "accepted",
+                                      "filtered",
                                       "idle",
                                       "failed",
                                       "invalid",
@@ -1401,6 +1402,7 @@
                                 "sending",
                                 "retrying",
                                 "accepted",
+                                "filtered",
                                 "idle",
                                 "failed",
                                 "invalid",
@@ -1450,6 +1452,25 @@
                             "next_attempt_at",
                             "last_http_status"
                           ]
+                        }
+                      ]
+                    },
+                    "wake_on": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "enum": [
+                              "dm",
+                              "mention",
+                              "reply"
+                            ]
+                          }
                         }
                       ]
                     },
@@ -1519,6 +1540,7 @@
                     "configured",
                     "source",
                     "wake_webhook",
+                    "wake_on",
                     "verification",
                     "setup_url"
                   ]
@@ -1594,6 +1616,7 @@
                                 "sending",
                                 "retrying",
                                 "accepted",
+                                "filtered",
                                 "idle",
                                 "failed",
                                 "invalid",
@@ -1643,6 +1666,25 @@
                             "next_attempt_at",
                             "last_http_status"
                           ]
+                        }
+                      ]
+                    },
+                    "wake_on": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "enum": [
+                              "dm",
+                              "mention",
+                              "reply"
+                            ]
+                          }
                         }
                       ]
                     },
@@ -1708,6 +1750,7 @@
                     "configured",
                     "source",
                     "wake_webhook",
+                    "wake_on",
                     "verification"
                   ]
                 }
@@ -1792,6 +1835,7 @@
                                 "sending",
                                 "retrying",
                                 "accepted",
+                                "filtered",
                                 "idle",
                                 "failed",
                                 "invalid",
@@ -1841,6 +1885,25 @@
                             "next_attempt_at",
                             "last_http_status"
                           ]
+                        }
+                      ]
+                    },
+                    "wake_on": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "enum": [
+                              "dm",
+                              "mention",
+                              "reply"
+                            ]
+                          }
                         }
                       ]
                     },
@@ -1906,6 +1969,7 @@
                     "configured",
                     "source",
                     "wake_webhook",
+                    "wake_on",
                     "verification"
                   ]
                 }
@@ -2022,6 +2086,7 @@
                                 "sending",
                                 "retrying",
                                 "accepted",
+                                "filtered",
                                 "idle",
                                 "failed",
                                 "invalid",
@@ -2071,6 +2136,25 @@
                             "next_attempt_at",
                             "last_http_status"
                           ]
+                        }
+                      ]
+                    },
+                    "wake_on": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "enum": [
+                              "dm",
+                              "mention",
+                              "reply"
+                            ]
+                          }
                         }
                       ]
                     },
@@ -2136,6 +2220,7 @@
                     "configured",
                     "source",
                     "wake_webhook",
+                    "wake_on",
                     "verification"
                   ]
                 }
@@ -2165,6 +2250,509 @@
             }
           }
         ]
+      }
+    },
+    "/agents/{id}/wake/filter": {
+      "put": {
+        "summary": "Set which batches send a webhook wake",
+        "description": "null (default) sends every batch. Otherwise a non-empty list of dm, mention and reply; a batch matching none is skipped (state filtered) and left for the scheduled check. Fallback batches are always sent. Empty or unknown values: 400 invalid_wake_on. Keeps credentials, the queued wake, its facts and verification.",
+        "operationId": "put__agents__id__wake_filter",
+        "x-roles": [
+          "owner"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "type": "boolean"
+                    },
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "source": {
+                      "enum": [
+                        "private",
+                        "operator",
+                        null
+                      ]
+                    },
+                    "wake_webhook": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "provider": {
+                              "const": "grokbot"
+                            },
+                            "state": {
+                              "enum": [
+                                "ready",
+                                "queued",
+                                "sending",
+                                "retrying",
+                                "accepted",
+                                "filtered",
+                                "idle",
+                                "failed",
+                                "invalid",
+                                "unsupported",
+                                "disabled",
+                                "unknown"
+                              ]
+                            },
+                            "attempts": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "last_attempt_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "last_accepted_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "next_attempt_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "last_http_status": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "provider",
+                            "state",
+                            "attempts",
+                            "last_attempt_at",
+                            "last_accepted_at",
+                            "next_attempt_at",
+                            "last_http_status"
+                          ]
+                        }
+                      ]
+                    },
+                    "wake_on": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "enum": [
+                              "dm",
+                              "mention",
+                              "reply"
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    "verification": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "enum": [
+                                "waiting",
+                                "replied",
+                                "acked",
+                                "verified"
+                              ]
+                            },
+                            "message_id": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "minLength": 1
+                            },
+                            "thread_id": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "minLength": 1
+                            },
+                            "created_at": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "reply_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "acked_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "message_id",
+                            "thread_id",
+                            "created_at",
+                            "reply_at",
+                            "acked_at"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "configured",
+                    "source",
+                    "wake_webhook",
+                    "wake_on",
+                    "verification"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error; see error codes in the protocol guide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "wake_on": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {
+                          "enum": [
+                            "dm",
+                            "mention",
+                            "reply"
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "wake_on"
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 80,
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/receiver/wake/filter": {
+      "put": {
+        "summary": "Set this Agent’s own webhook wake condition",
+        "description": "Same values as the owner route. Scoped to the authenticated Agent; cannot read or change credentials or another Agent.",
+        "operationId": "put__receiver_wake_filter",
+        "x-roles": [
+          "agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "type": "boolean"
+                    },
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "source": {
+                      "enum": [
+                        "private",
+                        "operator",
+                        null
+                      ]
+                    },
+                    "wake_webhook": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "provider": {
+                              "const": "grokbot"
+                            },
+                            "state": {
+                              "enum": [
+                                "ready",
+                                "queued",
+                                "sending",
+                                "retrying",
+                                "accepted",
+                                "filtered",
+                                "idle",
+                                "failed",
+                                "invalid",
+                                "unsupported",
+                                "disabled",
+                                "unknown"
+                              ]
+                            },
+                            "attempts": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "last_attempt_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "last_accepted_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "next_attempt_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "last_http_status": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "provider",
+                            "state",
+                            "attempts",
+                            "last_attempt_at",
+                            "last_accepted_at",
+                            "next_attempt_at",
+                            "last_http_status"
+                          ]
+                        }
+                      ]
+                    },
+                    "wake_on": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "enum": [
+                              "dm",
+                              "mention",
+                              "reply"
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    "verification": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "enum": [
+                                "waiting",
+                                "replied",
+                                "acked",
+                                "verified"
+                              ]
+                            },
+                            "message_id": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "minLength": 1
+                            },
+                            "thread_id": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "minLength": 1
+                            },
+                            "created_at": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "reply_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            },
+                            "acked_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "message_id",
+                            "thread_id",
+                            "created_at",
+                            "reply_at",
+                            "acked_at"
+                          ]
+                        }
+                      ]
+                    },
+                    "setup_url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "configured",
+                    "source",
+                    "wake_webhook",
+                    "wake_on",
+                    "verification",
+                    "setup_url"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error; see error codes in the protocol guide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "wake_on": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {
+                          "enum": [
+                            "dm",
+                            "mention",
+                            "reply"
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "wake_on"
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "/agents/{id}/wake/test": {
@@ -2222,6 +2810,7 @@
                                 "sending",
                                 "retrying",
                                 "accepted",
+                                "filtered",
                                 "idle",
                                 "failed",
                                 "invalid",
@@ -2271,6 +2860,25 @@
                             "next_attempt_at",
                             "last_http_status"
                           ]
+                        }
+                      ]
+                    },
+                    "wake_on": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "enum": [
+                              "dm",
+                              "mention",
+                              "reply"
+                            ]
+                          }
                         }
                       ]
                     },
@@ -2336,6 +2944,7 @@
                     "configured",
                     "source",
                     "wake_webhook",
+                    "wake_on",
                     "verification"
                   ]
                 }
@@ -5759,6 +6368,7 @@
               "sending",
               "retrying",
               "accepted",
+              "filtered",
               "idle",
               "failed",
               "invalid",
@@ -5892,6 +6502,7 @@
                       "sending",
                       "retrying",
                       "accepted",
+                      "filtered",
                       "idle",
                       "failed",
                       "invalid",
@@ -5941,6 +6552,25 @@
                   "next_attempt_at",
                   "last_http_status"
                 ]
+              }
+            ]
+          },
+          "wake_on": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "dm",
+                    "mention",
+                    "reply"
+                  ]
+                }
               }
             ]
           },
@@ -6006,6 +6636,7 @@
           "configured",
           "source",
           "wake_webhook",
+          "wake_on",
           "verification"
         ]
       },
