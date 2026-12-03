@@ -5,8 +5,13 @@ import { hash } from './security';
 // HMAC protocol). Browser registration has a narrower provider allowlist than
 // the legacy operator-owned binding.
 type Target = { provider: 'grokbot'; url: string; token: string };
-interface PrivateConfig { principal_id: string; target: Target | null }
-type State = 'ready' | 'queued' | 'sending' | 'retrying' | 'accepted' | 'idle' | 'failed' | 'invalid' | 'unsupported' | 'disabled' | 'unknown';
+// Conditions a recipient may require before an external wake is sent.
+export type WakeCondition = 'dm' | 'mention' | 'reply';
+export const wakeConditions: readonly WakeCondition[] = ['dm', 'mention', 'reply'];
+// target undefined: no private credentials saved (legacy operator entry may apply).
+// target null: deliberate disconnect that suppresses the operator fallback.
+interface PrivateConfig { principal_id: string; target?: Target | null; wake_on?: WakeCondition[] | null }
+type State = 'ready' | 'queued' | 'sending' | 'retrying' | 'accepted' | 'filtered' | 'idle' | 'failed' | 'invalid' | 'unsupported' | 'disabled' | 'unknown';
 export interface WakeWebhookStatus {
   provider: 'grokbot'; state: State; attempts: number;
   last_attempt_at: string | null; last_accepted_at: string | null;
@@ -15,13 +20,53 @@ export interface WakeWebhookStatus {
 interface RecordState extends Omit<WakeWebhookStatus, 'next_attempt_at'> {
   principal_id: string; fingerprint: string; accepted_seq: number; target_seq: number;
   next_attempt_at: number | null; attempt_id: string | null;
+  // Per-message addressing facts from POST /messages; never message content.
+  facts?: Fact[];
+  // Highest seq whose facts may be missing (fact-less enqueue or overflow).
+  gap_seq?: number;
 }
+// Built by the Worker for one recipient of one committed message.
+export interface Fact { seq: number; sender_id: string; dm: boolean; mention: boolean; reply: boolean }
+const maxFacts = 64, maxHintItems = 32;
 type Storage = Pick<DurableObjectStorage, 'get' | 'put' | 'setAlarm' | 'deleteAlarm'>;
 const key = 'wake-webhook';
 const configKey = 'wake-webhook-private-config';
 const maxAttempts = 5;
 const delay = (attempt: number) => 30000 * 2 ** Math.max(0, attempt - 1);
 const queued = (state: State) => ['queued', 'sending', 'retrying'].includes(state);
+const principalPattern = /^[A-Za-z0-9_:-]{1,80}$/;
+
+// /notify bodies are internal but still validated; anything malformed is treated as
+// a missing fact, which only makes the next wake a conservative fallback.
+export function validFact(value: unknown): Fact | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const fact = value as Record<string, unknown>;
+  if (!Number.isSafeInteger(fact.seq) || (fact.seq as number) <= 0 || typeof fact.sender_id !== 'string' || !principalPattern.test(fact.sender_id)
+    || typeof fact.dm !== 'boolean' || typeof fact.mention !== 'boolean' || typeof fact.reply !== 'boolean') return null;
+  return { seq: fact.seq as number, sender_id: fact.sender_id, dm: fact.dm, mention: fact.mention, reply: fact.reply };
+}
+
+// null (or absent) keeps the historical behavior: every pending batch is sent.
+export function wakeFilter(value: unknown): WakeCondition[] | null {
+  if (value === null) return null;
+  if (!Array.isArray(value) || !value.length || value.some(item => !wakeConditions.includes(item as WakeCondition))) throw Error('invalid_wake_on');
+  return wakeConditions.filter(condition => value.includes(condition));
+}
+
+export interface WakeHints { addressed: boolean; dm_seqs: number[]; mention_seqs: number[]; reply_seqs: number[]; sender_ids: string[]; fallback?: true }
+// Aggregates facts in (accepted_seq, target_seq] at hook time. Missing evidence
+// (no facts, overflow, fact-less enqueue, or a target beyond the newest fact) falls
+// back to addressed=true so a recipient is never filtered out by incomplete data.
+export function wakeHints(facts: Fact[], acceptedSeq: number, targetSeq: number, gapSeq: number): { hints: WakeHints; scope: Fact[] } {
+  const seen = new Set<number>();
+  const scope = facts.filter(f => f.seq > acceptedSeq && f.seq <= targetSeq && !seen.has(f.seq) && seen.add(f.seq)).sort((a, b) => a.seq - b.seq);
+  const fallback = !scope.length || gapSeq > acceptedSeq || scope[scope.length - 1].seq < targetSeq;
+  const seqs = (pick: (fact: Fact) => boolean) => scope.filter(pick).map(f => f.seq).slice(-maxHintItems);
+  const senders = [...new Set(scope.map(f => f.sender_id))].slice(0, maxHintItems);
+  return { scope, hints: { addressed: fallback || scope.some(f => f.dm || f.mention || f.reply),
+    dm_seqs: seqs(f => f.dm), mention_seqs: seqs(f => f.mention), reply_seqs: seqs(f => f.reply), sender_ids: senders,
+    ...(fallback ? { fallback: true as const } : {}) } };
+}
 const empty = (state: State): WakeWebhookStatus => ({ provider: 'grokbot', state, attempts: 0,
   last_attempt_at: null, last_accepted_at: null, next_attempt_at: null, last_http_status: null });
 
@@ -86,16 +131,21 @@ export class WakeWebhook {
   }
   private async target(principal: string): Promise<Target | null> {
     const saved = await this.storage.get<PrivateConfig>(configKey);
-    if (saved && saved.principal_id === principal) return saved.target === null ? null : privateWebhookTarget(saved.target);
+    if (saved && saved.principal_id === principal && saved.target !== undefined) return saved.target === null ? null : privateWebhookTarget(saved.target);
     return webhookTarget(this.env, principal);
+  }
+  private async wakeOn(principal: string): Promise<WakeCondition[] | null> {
+    const saved = await this.storage.get<PrivateConfig>(configKey);
+    return saved?.principal_id === principal ? saved.wake_on ?? null : null;
   }
   async configuration(principal: string) {
     const saved = await this.storage.get<PrivateConfig>(configKey);
     let configured = false;
     try { configured = !!await this.target(principal); } catch { /* Safe invalid status below. */ }
+    const own = saved?.principal_id === principal;
     return { supported: !!this.env.NOTIFICATIONS, configured,
-      source: saved?.principal_id === principal ? saved.target ? 'private' as const : null : configured ? 'operator' as const : null,
-      wake_webhook: await this.status(principal) };
+      source: own && saved.target !== undefined ? saved.target ? 'private' as const : null : configured ? 'operator' as const : null,
+      wake_webhook: await this.status(principal), wake_on: own ? saved.wake_on ?? null : null };
   }
   async configure(principal: string, value: unknown | null): Promise<void> {
     const target = value === null ? null : privateWebhookTarget(value);
@@ -103,8 +153,22 @@ export class WakeWebhook {
       // Null is a deliberate disconnect, not permission to restore env fallback.
       // Atomic multi-key write: a restart after saving cannot retain an old
       // queued attempt and unexpectedly execute the replacement credentials.
-      await this.storage.put({ [configKey]: { principal_id: principal, target }, [key]: null });
+      // The wake condition is a non-secret preference and survives credential changes.
+      const saved = await this.storage.get<PrivateConfig>(configKey);
+      const wake_on = saved?.principal_id === principal ? saved.wake_on ?? null : null;
+      await this.storage.put({ [configKey]: { principal_id: principal, target, ...(wake_on ? { wake_on } : {}) }, [key]: null });
       await this.storage.deleteAlarm();
+    });
+  }
+  // Changes only the wake condition. Unlike configure(), the queued record and its
+  // facts are kept, so a pending batch is evaluated with the new condition.
+  async setFilter(principal: string, value: unknown): Promise<void> {
+    const wake_on = wakeFilter(value);
+    await this.exclusive(async () => {
+      const saved = await this.storage.get<PrivateConfig>(configKey);
+      const base: PrivateConfig = saved?.principal_id === principal ? { ...saved } : { principal_id: principal };
+      if (wake_on) base.wake_on = wake_on; else delete base.wake_on;
+      await this.storage.put(configKey, base);
     });
   }
   private async pending(principal: string) {
@@ -121,7 +185,7 @@ export class WakeWebhook {
     if (!record || record.principal_id !== principal || record.fingerprint !== await hash(JSON.stringify(target))) return empty('ready');
     return publicStatus(record);
   }
-  async enqueue(principal: string, force = false): Promise<boolean> {
+  async enqueue(principal: string, force = false, fact: Fact | null = null): Promise<boolean> {
     return this.exclusive(async () => {
       const target = await this.target(principal);
       if (!target) return false;
@@ -140,6 +204,12 @@ export class WakeWebhook {
         if (!force && (pending.seq <= record.accepted_seq || record.state === 'failed' && pending.seq <= record.target_seq)) return false;
         record.target_seq = pending.seq; record.attempts = 0; record.attempt_id = null;
         record.state = 'queued'; record.next_attempt_at = this.clock() + 1000;
+      }
+      record.facts ??= []; record.gap_seq ??= 0;
+      if (!fact) record.gap_seq = Math.max(record.gap_seq, pending.seq);
+      else if (fact.seq > record.accepted_seq) {
+        record.facts.push(fact);
+        while (record.facts.length > maxFacts) record.gap_seq = Math.max(record.gap_seq, record.facts.shift()!.seq);
       }
       await this.storage.put(key, record);
       await this.storage.setAlarm(record.next_attempt_at!);
@@ -165,13 +235,21 @@ export class WakeWebhook {
       }
       if (record.attempts >= maxAttempts) { record.state = 'failed'; await this.finish(record); return null; }
       record.target_seq = Math.max(record.target_seq, pending.seq);
+      const { hints, scope } = wakeHints(record.facts ?? [], record.accepted_seq, record.target_seq, record.gap_seq ?? 0);
+      const wakeOn = await this.wakeOn(record.principal_id);
+      if (wakeOn && !hints.fallback && !scope.some(f => wakeOn.some(condition => f[condition]))) {
+        // Nothing addressed to this recipient: skip the external call. The batch
+        // stays unacknowledged in D1 for the recipient's own scheduled check.
+        record.accepted_seq = record.target_seq; record.attempts = 0; record.state = 'filtered';
+        await this.finish(record); return null;
+      }
       record.attempts++; record.state = 'sending'; record.attempt_id = crypto.randomUUID();
       record.last_attempt_at = new Date(this.clock()).toISOString(); record.last_http_status = null;
       // Arm recovery before making the external call. Worker restarts cannot lose
       // a pending attempt; an uncertain request may be repeated, never auto-ACKed.
       record.next_attempt_at = this.clock() + delay(record.attempts);
       await this.storage.put(key, record); await this.storage.setAlarm(record.next_attempt_at);
-      return { record: { ...record }, target };
+      return { record: { ...record }, target, hints };
     });
     if (!attempt) return;
     let status: number | null = null, retryAt = 0;
@@ -180,7 +258,7 @@ export class WakeWebhook {
         method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000),
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + attempt.target.token },
         body: JSON.stringify({ type: 'agentpeerchat.mailbox_changed', principal_id: attempt.record.principal_id,
-          event_id: 'wake_' + attempt.record.principal_id + '_' + attempt.record.target_seq })
+          event_id: 'wake_' + attempt.record.principal_id + '_' + attempt.record.target_seq, ...attempt.hints })
       });
       status = response.status;
       const after = response.headers.get('Retry-After');
@@ -197,6 +275,7 @@ export class WakeWebhook {
       if (status === 200) {
         record.accepted_seq = Math.max(record.accepted_seq, attempt.record.target_seq);
         record.last_accepted_at = new Date(this.clock()).toISOString();
+        record.facts = (record.facts ?? []).filter(f => f.seq > attempt.record.target_seq);
         if (record.target_seq > attempt.record.target_seq) {
           record.state = 'queued'; record.attempts = 0; record.next_attempt_at = this.clock() + 1000;
         } else { record.state = 'accepted'; await this.finish(record); return; }
@@ -210,6 +289,7 @@ export class WakeWebhook {
   }
   private async finish(record: RecordState) {
     record.next_attempt_at = null; record.attempt_id = null;
+    if (record.facts) record.facts = record.facts.filter(f => f.seq > record.accepted_seq);
     await this.storage.put(key, record); await this.storage.deleteAlarm();
   }
 }

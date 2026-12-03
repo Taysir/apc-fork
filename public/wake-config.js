@@ -5,7 +5,7 @@ export function privateWakeTransport(url) {
 }
 
 export const verificationLabel = state => ({ not_started: 'Not tested yet', waiting: 'Waiting for the Agent', replied: 'Reply received · awaiting ACK', acked: 'ACK received · awaiting reply', verified: 'Reply and ACK verified' })[state] ?? 'Not tested yet';
-export const wakeStatusLabel = state => ({ ready: 'Ready to notify', queued: 'Notification queued', sending: 'Notifying routine', retrying: 'Retry scheduled', accepted: 'Trigger accepted', idle: 'No pending messages', failed: 'Notification failed', invalid: 'Check private configuration', unsupported: 'Not supported', disabled: 'Disabled', unknown: 'Unknown' })[state] ?? 'Unknown';
+export const wakeStatusLabel = state => ({ ready: 'Ready to notify', queued: 'Notification queued', sending: 'Notifying routine', retrying: 'Retry scheduled', accepted: 'Trigger accepted', filtered: 'Skipped by wake condition', idle: 'No pending messages', failed: 'Notification failed', invalid: 'Check private configuration', unsupported: 'Not supported', disabled: 'Disabled', unknown: 'Unknown' })[state] ?? 'Unknown';
 
 // This pane holds credentials only in the current password inputs. Status polling
 // updates separate nodes; it never rebuilds a focused form or saves its values.

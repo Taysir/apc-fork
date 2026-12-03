@@ -58,6 +58,7 @@ export const receivingTranslations = {
   '正在通知 Routine': 'Notifying routine',
   '已安排重试': 'Retry scheduled',
   '触发请求已接受': 'Trigger accepted',
+  '已按唤醒条件跳过': 'Skipped by wake condition',
   '通知失败': 'Notification failed',
   '请检查私密配置': 'Check private configuration',
   'Webhook：{0}': 'Webhook: {0}',

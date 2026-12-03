@@ -1,6 +1,7 @@
 import type { Env } from './types';
 import { fail, hash, secret, checkOrigin } from './security';
 import { setRequestActor } from './request-log';
+import type { Fact } from './wake-webhook';
 
 // Tickets can only open an Agent's notification stream; never authorize the REST API.
 export async function realtimeTicket(env: Env, principal: string, token: string) {
@@ -36,10 +37,13 @@ export async function validStreamKey(env: Env, principal: string, token: string)
     AND (t.parent_id IS NULL OR EXISTS (SELECT 1 FROM tokens parent WHERE parent.id=t.parent_id AND parent.revoked_at IS NULL AND (parent.expires_at IS NULL OR parent.expires_at>?)))`)
     .bind(token, principal, new Date().toISOString(), new Date().toISOString()).first();
 }
-export async function notifyAgents(env: Env, principals: string[]) {
+// factFor supplies the per-recipient addressing fact of a committed message (no content).
+export async function notifyAgents(env: Env, principals: string[], factFor?: (principal: string) => Fact) {
   if (!env.NOTIFICATIONS) return;
   await Promise.all([...new Set(principals)].map(async principal => {
-    try { await env.NOTIFICATIONS!.getByName(principal).fetch(new Request('https://notifications/notify', { method: 'POST', headers: { 'X-Agent': principal } })); }
+    const fact = factFor?.(principal);
+    try { await env.NOTIFICATIONS!.getByName(principal).fetch(new Request('https://notifications/notify', { method: 'POST',
+      headers: { 'X-Agent': principal, ...(fact ? { 'Content-Type': 'application/json' } : {}) }, ...(fact ? { body: JSON.stringify({ fact }) } : {}) })); }
     catch { console.warn(JSON.stringify({ code: 'notification_deferred' })); }
   }));
 }

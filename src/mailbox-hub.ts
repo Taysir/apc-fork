@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env, Principal } from './types';
 import { validStreamKey, validBrowserKey } from './realtime';
 import { notificationSnapshot } from './receiving';
-import { WakeWebhook } from './wake-webhook';
+import { WakeWebhook, validFact } from './wake-webhook';
 import { WakeVerification } from './wake-verification';
 
 // One notification coordinator per principal. All durable messages remain in D1.
@@ -20,7 +20,7 @@ export class MailboxHub extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     const principal = request.headers.get('X-Agent');
-    if (path === '/wake/config' || path === '/wake/test' || path === '/wake/retry') {
+    if (path === '/wake/config' || path === '/wake/filter' || path === '/wake/test' || path === '/wake/retry') {
       if (!principal) return new Response(null, { status: 400 });
       const work = this.mutations.then(async () => {
         if (path === '/wake/config') {
@@ -31,6 +31,14 @@ export class MailboxHub extends DurableObject<Env> {
             await this.verification.reset();
             await this.wake.configure(principal, value);
           } else if (request.method !== 'GET') return new Response(null, { status: 405 });
+          return Response.json({ ...await this.wake.configuration(principal), verification: await this.verification.status(principal) });
+        }
+        if (path === '/wake/filter') {
+          if (request.method !== 'PUT') return new Response(null, { status: 405 });
+          let value: unknown;
+          try { value = ((await request.json()) as { wake_on?: unknown }).wake_on; } catch { return new Response(null, { status: 422 }); }
+          // Only the wake condition changes: verification, queued attempts and facts are kept.
+          try { await this.wake.setFilter(principal, value); } catch { return new Response(null, { status: 422 }); }
           return Response.json({ ...await this.wake.configuration(principal), verification: await this.verification.status(principal) });
         }
         if (request.method !== 'POST') return new Response(null, { status: 405 });
@@ -76,7 +84,11 @@ export class MailboxHub extends DurableObject<Env> {
     if (path === '/notify' && request.method === 'POST') {
       // Browser hubs never receive X-Agent here and cannot trigger model wakes.
       if (principal) {
-        try { await this.wake.enqueue(principal); }
+        // A committed message carries one addressing fact for this recipient. Other
+        // notifications (membership, revocation) have no body and record a gap instead.
+        let fact = null;
+        try { fact = validFact(((await request.json()) as { fact?: unknown }).fact); } catch { /* No fact. */ }
+        try { await this.wake.enqueue(principal, false, fact); }
         catch { console.warn(JSON.stringify({ code: 'wake_webhook_deferred' })); }
       }
       await this.notifySockets();

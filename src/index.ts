@@ -416,13 +416,16 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
       return json({ message, replayed: true, direct:await directHints(env,message,recipients) });
     }
     let threadId: string, recipients: string[], newThread: { title: string; members: string[]; kind?: 'group' | 'direct' } | undefined;
+    // Addressing facts for webhook hints come only from values this request already reads.
+    let isDirect = false, replyAuthor: string | undefined;
     if (typeof destination === 'string') {
-      threadId = destination; await threadAccess(env, threadId, p);
+      threadId = destination; isDirect = (await threadAccess(env, threadId, p)).kind === 'direct';
       if (replyTo) {
         // Check only within the already-authorized destination. Missing, private and
         // cross-thread message IDs are indistinguishable to the caller.
-        const original = await env.DB.prepare('SELECT id FROM messages WHERE id = ? AND thread_id = ?').bind(replyTo, threadId).first();
+        const original = await env.DB.prepare('SELECT id, sender_id FROM messages WHERE id = ? AND thread_id = ?').bind(replyTo, threadId).first<{ id: string; sender_id: string }>();
         if (!original) fail(404, 'not_found', 'Message not found.');
+        replyAuthor = original.sender_id;
       }
       const members = await threadMembers(env, threadId);
       if (!members.some(m => m.id === p.id) && (await threadAccess(env, threadId, p)).kind === 'direct') fail(403, 'direct_observer', 'You can observe this conversation; create a group to join it.');
@@ -439,13 +442,16 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
       if (recipients.length > 31) fail(400, 'member_limit', 'Send to at most 31 other participants.');
       await activePrincipals(env, recipients);
       const members = [p.id, ...recipients];
-      const direct = recipients.length === 1;
-      threadId = direct ? `thr_dm_${(await hash([...members].sort().join(':'))).slice(0, 40)}` : id('thr');
-      newThread = { title: direct ? (await findPrincipal(env, recipients[0])).name : 'New group', members, kind: direct ? 'direct' : 'group' };
+      const oneToOne = recipients.length === 1;
+      threadId = oneToOne ? `thr_dm_${(await hash([...members].sort().join(':'))).slice(0, 40)}` : id('thr');
+      newThread = { title: oneToOne ? (await findPrincipal(env, recipients[0])).name : 'New group', members, kind: oneToOne ? 'direct' : 'group' };
+      isDirect = newThread.kind === 'direct';
     }
     const result = await store.put({ id: id('msg'), thread_id: threadId, sender_id: p.id, type, content,
       idempotency_key: key, request_hash: requestHash, recipients, new_thread: newThread, reply_to: replyTo, mentions });
-    if (!result.replayed) await notifyAgents(env, recipients);
+    const seq = result.message.seq, sender = p.id;
+    if (!result.replayed) await notifyAgents(env, recipients, recipient => ({ seq, sender_id: sender, dm: isDirect,
+      mention: mentions.includes(recipient), reply: replyAuthor === recipient }));
     else await enqueueWakeWebhooks(env, recipients);
     if (!result.replayed && env.NOTIFICATIONS) await notifyBrowsers(env, (await threadMembers(env,threadId)).map(member=>member.id));
     if(!result.replayed){const job=notifyPush(env,recipients,threadId,url.origin).catch(()=>console.warn(JSON.stringify({code:'browser_push_deferred'})));if(ctx)ctx.waitUntil(job);else await job;}
